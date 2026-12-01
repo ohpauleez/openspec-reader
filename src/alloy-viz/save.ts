@@ -2,6 +2,7 @@ import type { EngineResult, ModelLaunch, ViewProfile } from './types';
 import { validateLaunch, validateProfile, validateEngineResult } from './types';
 import { validateGraphLayout } from './graph-layout';
 import type { SavedGraphLayout } from './graph-layout';
+import type { SemanticDiffBundleData } from './semantic-diff-view';
 
 export interface Exploration {
   readonly format: 'openspec-alloy-viz';
@@ -15,6 +16,7 @@ export interface Exploration {
   readonly files?: readonly { path: string; content: string }[];
   readonly graphLayout?: SavedGraphLayout;
   readonly timelineBaseline?: TimelineBaseline;
+  readonly semanticDiff?: SemanticDiffBundleData;
 }
 export interface TimelineBaseline { readonly label: string; readonly xml: string; readonly profile: ViewProfile; readonly result?: EngineResult }
 
@@ -34,7 +36,24 @@ export function readExploration(text: string): Exploration {
     if (!baseline || typeof baseline.xml !== 'string' || baseline.xml.length > 16 * 1024 * 1024 || typeof baseline.label !== 'string') throw new Error('Invalid Timeline comparison evidence');
     timelineBaseline = { label: baseline.label.slice(0, 1000), xml: baseline.xml, profile: validateProfile(baseline.profile), result: baseline.result ? validateEngineResult(baseline.result) : {} };
   }
-  return { format: 'openspec-alloy-viz', version: 1, label: typeof value.label === 'string' ? value.label : 'Saved exploration', xml: value.xml, launch, selected, profile: validateProfile(value.profile), result, files, graphLayout: validateGraphLayout(value.graphLayout), ...(timelineBaseline ? { timelineBaseline } : {}) };
+  let semanticDiff: SemanticDiffBundleData | undefined;
+  if (value.semanticDiff && typeof value.semanticDiff === 'object' && !Array.isArray(value.semanticDiff)) {
+    const sd = value.semanticDiff as Record<string, unknown>;
+    if (typeof sd.path === 'string' && typeof sd.baseSource === 'string' && typeof sd.targetSource === 'string') {
+      semanticDiff = {
+        path: sd.path.slice(0, 4096),
+        baseSource: sd.baseSource.slice(0, 8 * 1024 * 1024),
+        targetSource: sd.targetSource.slice(0, 8 * 1024 * 1024),
+        vocabulary: sd.vocabulary === 'projection' ? 'projection' : 'closed',
+        scope: typeof sd.scope === 'number' && Number.isSafeInteger(sd.scope) ? sd.scope : 4,
+        steps: typeof sd.steps === 'number' && Number.isSafeInteger(sd.steps) ? sd.steps : 10,
+        outcomes: Array.isArray(sd.outcomes) ? (sd.outcomes as SemanticDiffBundleData['outcomes']).slice(0, 200) : [],
+        verdicts: Array.isArray(sd.verdicts) ? (sd.verdicts as SemanticDiffBundleData['verdicts']).slice(0, 200) : [],
+        ...(typeof sd.witnessXml === 'string' && sd.witnessXml.length <= 16 * 1024 * 1024 ? { witnessXml: sd.witnessXml } : {}),
+      };
+    }
+  }
+  return { format: 'openspec-alloy-viz', version: 1, label: typeof value.label === 'string' ? value.label : 'Saved exploration', xml: value.xml, launch, selected, profile: validateProfile(value.profile), result, files, graphLayout: validateGraphLayout(value.graphLayout), ...(timelineBaseline ? { timelineBaseline } : {}), ...(semanticDiff ? { semanticDiff } : {}) };
 }
 
 /** Downloads are user initiated and need no filesystem/native bridge permission. */

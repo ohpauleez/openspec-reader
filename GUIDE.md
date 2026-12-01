@@ -26,6 +26,7 @@ A new **Firefox-first extension, implemented in TypeScript**, for reading local 
 - Outline navigation and shareable heading fragments that reveal collapsed sections.
 - Light/dark themes, comfortable/wide layouts, raw/rendered view, and code copying.
 - Locally persisted scroll positions, section folds, and internal code folds for up to 40 documents.
+- **Semantic change review (git working tree vs `HEAD`):** repository-wide review workspace (`review.html`) and single-file **Changes** mode in the reader, backed by either the optional local native host or an offline CI `openspec-review` bundle (`npm run review:bundle`). Classifies OpenSpec/Markdown requirements, EARS obligations, YAML front matter, Alloy declarations/semantics (Tiers A, B, and C in Alloy 6), Java AST edits (GumTree + ChangeDistiller), JML contract strength, state-machine diffs with exact finite trace refinement, optional OpenJML/Z3 refinement checks, traceability (`@SpecTrace`, `traceSpec`, Alloy command tags), and entity-anchored Markdown review notes.
 - Explainable structural spec diagnostics: duplicate identifiers, empty requirements, orphan scenarios, and missing WHEN/THEN steps. These checks do not execute models, tests, or verification tools.
 
 No local server or native companion is required. The extension does not edit documents. It makes no telemetry or CDN requests; images and links explicitly referenced by a document use the browser's normal loading behavior.

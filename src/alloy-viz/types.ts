@@ -41,7 +41,23 @@ export interface AlloyTrace {
 export type AnalysisOutcome = 'example' | 'counterexample' | 'no-instance' | 'no-counterexample' | 'exhausted';
 export interface CommandInfo { readonly index: number; readonly label: string; readonly check: boolean; readonly description: string; readonly line: number; readonly filename: string }
 export interface SourceLocation { readonly label: string; readonly filename: string; readonly line: number; readonly column: number }
+export interface HelloResult {
+  readonly protocolVersion: 1;
+  readonly capabilities: readonly string[];
+  readonly jarPath: string;
+  readonly openjmlPath: string;
+  readonly openjmlVersion: string;
+  readonly z3Path: string;
+  readonly z3Version: string;
+  readonly projectRoot: string;
+}
+export type HostEvent =
+  | { readonly event: 'git.changed'; readonly kind: 'worktree' | 'head' }
+  | { readonly event: 'git.watch-unavailable'; readonly reason?: string };
+
 export interface EngineResult {
+  readonly protocolVersion?: number;
+  readonly capabilities?: readonly string[];
   readonly outcome?: AnalysisOutcome;
   readonly xml?: string;
   readonly commands?: readonly CommandInfo[];
@@ -81,13 +97,50 @@ export interface TraceFocus {
 export const DEFAULT_FOCUS: TraceFocus = { mode: 'full', context: 'one', alwaysShow: [], ignoredRelations: [], hideContextEdges: true };
 export const DEFAULT_PROFILE: ViewProfile = { hiddenSignatures: [], hiddenRelations: [], colors: {}, projection: '', watches: [] };
 
+/** Validate hello handshake and preserve negotiated capabilities. */
+export function validateHello(value: unknown): HelloResult {
+  if (!value || typeof value !== 'object') throw new Error('Invalid hello response');
+  const v = value as Record<string, unknown>;
+  if (v.protocolVersion !== 1) throw new Error('Unsupported local bridge protocol');
+  const capabilities = Array.isArray(v.capabilities)
+    ? v.capabilities.filter((item): item is string => typeof item === 'string' && item.length <= 64).slice(0, 64)
+    : [];
+  const str = (key: string): string => (typeof v[key] === 'string' ? (v[key] as string).slice(0, 4096) : '');
+  return {
+    protocolVersion: 1,
+    capabilities,
+    jarPath: str('jarPath'),
+    openjmlPath: str('openjmlPath'),
+    openjmlVersion: str('openjmlVersion'),
+    z3Path: str('z3Path'),
+    z3Version: str('z3Version'),
+    projectRoot: str('projectRoot'),
+  };
+}
+
+/** Validate host-initiated event frames (no request id). */
+export function validateHostEvent(value: unknown): HostEvent | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (v.event === 'git.changed' && (v.kind === 'worktree' || v.kind === 'head')) {
+    return { event: 'git.changed', kind: v.kind };
+  }
+  if (v.event === 'git.watch-unavailable') {
+    return { event: 'git.watch-unavailable', ...(typeof v.reason === 'string' ? { reason: v.reason.slice(0, 512) } : {}) };
+  }
+  return null;
+}
+
 /** Native/saved metadata is data, not a trusted TypeScript assertion. */
 export function validateEngineResult(value: unknown): EngineResult {
   if (!value || typeof value !== 'object') throw new Error('Invalid engine result');
   const v = value as Record<string, unknown>;
   const result: Record<string, unknown> = {};
   if (v.protocolVersion === 1) result.protocolVersion = 1;
-  for (const key of ['version', 'value', 'jarPath', 'projectRoot', 'error']) if (typeof v[key] === 'string') result[key] = v[key];
+  if (Array.isArray(v.capabilities)) {
+    result.capabilities = v.capabilities.filter((item): item is string => typeof item === 'string' && item.length <= 64).slice(0, 64);
+  }
+  for (const key of ['version', 'value', 'jarPath', 'openjmlPath', 'openjmlVersion', 'z3Path', 'z3Version', 'projectRoot', 'error']) if (typeof v[key] === 'string') result[key] = v[key];
   if (typeof v.xml === 'string' && v.xml.length <= 16 * 1024 * 1024) result.xml = v.xml;
   if (['example', 'counterexample', 'no-instance', 'no-counterexample', 'exhausted'].includes(String(v.outcome))) result.outcome = v.outcome;
   for (const key of ['incremental', 'temporal']) if (typeof v[key] === 'boolean') result[key] = v[key];

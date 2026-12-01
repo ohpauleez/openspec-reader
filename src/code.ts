@@ -87,7 +87,7 @@ function readRanges(view: EditorView): FoldRange[] {
 }
 
 /** Create a read-only, lazily mounted code fence. Its text fallback is always available. */
-export function createCodeView(fence: Fence, dark: boolean, saved: readonly FoldRange[], changed: () => void, presentation: 'fence' | 'document' = 'fence', javaModel?: JavaDocument): CodeHandle {
+export function createCodeView(fence: Fence, dark: boolean, saved: readonly FoldRange[], changed: () => void, presentation: 'fence' | 'document' = 'fence', javaModel?: JavaDocument, extraExtensions: readonly Extension[] = []): CodeHandle {
   const container = element('details', `osr-code${presentation === 'document' ? ' osr-code-document' : ''}`);
   container.open = true;
   container.dataset.codeId = fence.id;
@@ -112,6 +112,7 @@ export function createCodeView(fence: Fence, dark: boolean, saved: readonly Fold
       keymap.of([...foldKeymap, ...searchKeymap, ...defaultKeymap]), highlightSelectionMatches(),
       theme.of(isDark ? oneDark : []), EditorView.updateListener.of((update) => { viewport.refresh(); if (update.transactions.some((transaction) => transaction.effects.length > 0)) changed(); }),
       annotations?.extension ?? [],
+      ...extraExtensions,
     ] });
     fallback.remove();
     view = new EditorView({ state, parent: host });

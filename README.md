@@ -74,6 +74,14 @@ Mermaid diagrams render in the page, with zoom and pan. Alloy blocks have syntax
 - **A declaration outline** that shows nested types, overloads, fields, model/ghost declarations, and contracts. Documented simple enums are shown as tables.
 - Alloy `.als` files also get a definition outline for signatures, facts, predicates, assertions, and commands.
 
+### Semantic change review
+
+Review working-tree changes against `HEAD` (including untracked, deleted, and renamed files) by meaning and evidence, not only by line hunks:
+
+- **Repository workspace & Reader Changes mode:** open **Review changes (git)** from the popup, switch any open local file to **Changes**, or import an offline CI bundle generated with `npm run review:bundle`.
+- **OpenSpec, Alloy, Java/JML, and State Machines:** classifies EARS modal weakening, YAML front matter, Alloy declarations and Alloy 6 semantic diffs (Tiers A/B/C in the explorer's **Semantic diff** view), Java AST edits, JML contract-strength refinement (with optional OpenJML/Z3 checks), exact finite state-machine refinement, and traceability flags (`trace-stale`, `trace-missing`, `trace-dangling`).
+- **Entity-anchored review notes:** attach notes to requirements, contracts, Alloy declarations, or line ranges and export them as Markdown (`path:L42-L48`) ready to paste into an agent conversation.
+
 ### Made for long documents
 
 - Outline navigation and heading links that you can share.

@@ -5,9 +5,42 @@ interface TextPart {
   readonly from: number;
   readonly to: number;
 }
-interface Subject { readonly clauseFrom: number; readonly from: number; readonly to: number }
+interface Subject {
+  readonly clauseFrom: number;
+  readonly from: number;
+  readonly to: number;
+  readonly modal: EarsModal;
+  readonly negated: boolean;
+  readonly modalFrom: number;
+  readonly modalEnd: number;
+}
+
+export type EarsPattern = 'ubiquitous' | 'event' | 'state' | 'optional' | 'unwanted' | 'complex';
+export type EarsModal = 'SHALL' | 'MUST' | 'REQUIRED' | 'SHOULD' | 'RECOMMENDED' | 'MAY' | 'OPTIONAL';
+
+export interface EarsClauseStructure {
+  readonly pattern: EarsPattern;
+  readonly preconditions: readonly string[]; // WHILE
+  readonly trigger: string | null;           // WHEN
+  readonly feature: string | null;           // WHERE
+  readonly condition: string | null;         // IF
+  readonly system: string;
+  readonly modal: EarsModal;
+  readonly negated: boolean;
+  readonly response: string;
+  readonly responseConjuncts: readonly string[];
+  readonly breaks: readonly number[];
+}
+
+export interface EarsExtraction {
+  readonly breaks: readonly number[];
+  readonly subjects: readonly Subject[];
+  readonly structure: EarsClauseStructure | null;
+}
+
 const CLAUSES = /\b(WHEN|WHILE|WHERE|IF|THEN|GIVEN|AND|BUT|THE)\b/g;
-const MODALS = /\b(?:SHALL|MUST|SHOULD|MAY)\b/g;
+const MODALS = /\b(SHALL NOT|MUST NOT|SHOULD NOT|NOT RECOMMENDED|SHALL|MUST|REQUIRED|SHOULD|RECOMMENDED|MAY|OPTIONAL)\b/g;
+const PRESENTATION_MODALS = /\b(?:SHALL|MUST|SHOULD|MAY)\b/g;
 
 /** Index only visible inline content; code contributes to system names but never supplies keywords. */
 function indexText(tokens: readonly Token[]): { text: string; parts: TextPart[] } {
@@ -23,10 +56,26 @@ function indexText(tokens: readonly Token[]): { text: string; parts: TextPart[] 
   return { text, parts };
 }
 
+function parseModalText(raw: string): { modal: EarsModal; negated: boolean } {
+  switch (raw) {
+    case 'SHALL NOT': return { modal: 'SHALL', negated: true };
+    case 'MUST NOT': return { modal: 'MUST', negated: true };
+    case 'SHOULD NOT': return { modal: 'SHOULD', negated: true };
+    case 'NOT RECOMMENDED': return { modal: 'RECOMMENDED', negated: true };
+    default: return { modal: raw as EarsModal, negated: false };
+  }
+}
+
 /** Find subject phrases ending before their modal; punctuation/another clause ends the candidate. */
-function findSubjects(text: string, parts: readonly TextPart[], keywords: readonly RegExpExecArray[]): Subject[] {
+function findSubjects(
+  text: string,
+  inText: (offset: number) => boolean,
+  keywords: readonly RegExpExecArray[],
+  presentationOnly: boolean,
+): Subject[] {
   const subjects: Subject[] = [];
-  const modals = Array.from(text.matchAll(MODALS)).filter((match) => inText(parts, match.index));
+  const modalRe = presentationOnly ? PRESENTATION_MODALS : MODALS;
+  const modals = Array.from(text.matchAll(modalRe)).filter((match) => inText(match.index));
   for (const keyword of keywords) {
     if (keyword[0] !== 'THE') continue;
     const modal = modals.find((match) => match.index > keyword.index);
@@ -35,13 +84,106 @@ function findSubjects(text: string, parts: readonly TextPart[], keywords: readon
     if (!name || name.length > 200 || /[,;!?\n\uFFFC]/.test(name)) continue;
     if (keywords.some((other) => other.index > keyword.index && other.index < modal.index)) continue;
     const nameStart = keyword.index + 3 + (text.slice(keyword.index + 3, modal.index).match(/^\s+/)?.[0].length ?? 0);
-    subjects.push({ clauseFrom: keyword.index, from: nameStart, to: modal.index - (text.slice(0, modal.index).match(/\s+$/)?.[0].length ?? 0) });
+    const parsed = parseModalText(modal[0]);
+    subjects.push({
+      clauseFrom: keyword.index,
+      from: nameStart,
+      to: modal.index - (text.slice(0, modal.index).match(/\s+$/)?.[0].length ?? 0),
+      modal: parsed.modal,
+      negated: parsed.negated,
+      modalFrom: modal.index,
+      modalEnd: modal.index + modal[0].length,
+    });
   }
   return subjects;
 }
 
+/** Shared pure extractor used by both `formatEarsClauses` and `earsStructure`. */
+export function extractEars(
+  text: string,
+  inText: (offset: number) => boolean = () => true,
+  hasHardBreakBefore: (offset: number) => boolean = () => false,
+): EarsExtraction {
+  const firstNonSpace = text.search(/\S/);
+  if (firstNonSpace < 0 || !/^(?:WHEN|WHILE|WHERE|IF|THEN|GIVEN|AND|BUT|THE)\b/.test(text.slice(firstNonSpace))) {
+    return { breaks: [], subjects: [], structure: null };
+  }
+  const keywords = Array.from(text.matchAll(CLAUSES)).filter((match) => inText(match.index));
+  if (!keywords.length || keywords[0].index !== firstNonSpace) {
+    return { breaks: [], subjects: [], structure: null };
+  }
+  const presSubjects = findSubjects(text, inText, keywords, true);
+  const fullSubjects = findSubjects(text, inText, keywords, false);
+  const breaks: number[] = [];
+  for (const keyword of keywords) {
+    if (keyword.index === firstNonSpace) continue;
+    if (keyword[0] === 'THE' && !presSubjects.some((subject) => subject.clauseFrom === keyword.index)) continue;
+    if (!hasHardBreakBefore(keyword.index)) breaks.push(keyword.index);
+  }
+
+  let structure: EarsClauseStructure | null = null;
+  const primarySubject = fullSubjects[0];
+  if (primarySubject) {
+    const preconditions: string[] = [];
+    let trigger: string | null = null;
+    let feature: string | null = null;
+    let condition: string | null = null;
+
+    // Collect clause spans preceding the primary `THE <system> <modal>` clause
+    const beforeSubject = keywords.filter((k) => k.index < primarySubject.clauseFrom);
+    for (let i = 0; i < beforeSubject.length; i++) {
+      const kw = beforeSubject[i];
+      const nextOffset = i + 1 < beforeSubject.length ? beforeSubject[i + 1].index : primarySubject.clauseFrom;
+      const body = text.slice(kw.index + kw[0].length, nextOffset).replace(/[,\s]+$/, '').trim();
+      if (kw[0] === 'WHILE' && body) preconditions.push(body);
+      else if (kw[0] === 'WHEN' && body) trigger = trigger ? `${trigger} AND ${body}` : body;
+      else if (kw[0] === 'WHERE' && body) feature = feature ? `${feature} AND ${body}` : body;
+      else if (kw[0] === 'IF' && body) condition = condition ? `${condition} AND ${body}` : body;
+    }
+
+    const responseRaw = text.slice(primarySubject.modalEnd).trim();
+    const response = responseRaw.replace(/\.$/, '').trim();
+    const responseConjuncts = response
+      ? response.split(/\bAND\b/).map((part) => part.replace(/^[\s,]+|[\s,.]+$/g, '').trim()).filter(Boolean)
+      : [];
+
+    const activeKinds = [
+      preconditions.length > 0 ? 'state' : null,
+      trigger !== null ? 'event' : null,
+      feature !== null ? 'optional' : null,
+      condition !== null ? 'unwanted' : null,
+    ].filter((k): k is 'state' | 'event' | 'optional' | 'unwanted' => k !== null);
+
+    const pattern: EarsPattern =
+      activeKinds.length === 0 ? 'ubiquitous'
+      : activeKinds.length === 1 ? activeKinds[0]
+      : 'complex';
+
+    structure = {
+      pattern,
+      preconditions,
+      trigger,
+      feature,
+      condition,
+      system: text.slice(primarySubject.from, primarySubject.to).trim(),
+      modal: primarySubject.modal,
+      negated: primarySubject.negated,
+      response,
+      responseConjuncts,
+      breaks,
+    };
+  }
+
+  return { breaks, subjects: presSubjects, structure };
+}
+
+/** Extract structured EARS slots from plain requirement prose. */
+export function earsStructure(text: string): EarsClauseStructure | null {
+  return extractEars(text).structure;
+}
+
 /** Keywords must originate in prose text, excluding inline code and image alt text. */
-function inText(parts: readonly TextPart[], offset: number): boolean {
+function inTextParts(parts: readonly TextPart[], offset: number): boolean {
   return parts.some((part) => part.token.type === 'text' && part.from <= offset && offset < part.to);
 }
 
@@ -84,17 +226,13 @@ export function formatEarsClauses(tokens: readonly Token[]): void {
     if (inline.type !== 'inline' || !inline.children || tokens[i - 1]?.type === 'heading_open') continue;
     if (inline.children.some((token) => token.type === 'html_inline')) continue;
     const { text, parts } = indexText(inline.children);
-    if (!/^(?:WHEN|WHILE|WHERE|IF|THEN|GIVEN|AND|BUT|THE)\b/.test(text.trimStart())) continue;
-    const keywords = Array.from(text.matchAll(CLAUSES)).filter((match) => inText(parts, match.index));
-    if (!keywords.length || keywords[0].index !== text.search(/\S/)) continue;
-    const subjects = findSubjects(text, parts, keywords);
-    const breaks = new Set<number>();
-    for (const keyword of keywords) {
-      if (keyword.index === text.search(/\S/)) continue;
-      if (keyword[0] === 'THE' && !subjects.some((subject) => subject.clauseFrom === keyword.index)) continue;
-      const previousHardBreak = parts.find((part) => part.token.type === 'hardbreak' && /^\s*$/.test(text.slice(part.to, keyword.index)) && part.to <= keyword.index);
-      if (!previousHardBreak) breaks.add(keyword.index);
-    }
-    inline.children = parts.flatMap((part) => formatPart(part, breaks, subjects));
+    const extracted = extractEars(
+      text,
+      (offset) => inTextParts(parts, offset),
+      (offset) => Boolean(parts.find((part) => part.token.type === 'hardbreak' && /^\s*$/.test(text.slice(part.to, offset)) && part.to <= offset)),
+    );
+    if (!extracted.breaks.length && !extracted.subjects.length) continue;
+    const breakSet = new Set(extracted.breaks);
+    inline.children = parts.flatMap((part) => formatPart(part, breakSet, extracted.subjects));
   }
 }

@@ -1,12 +1,15 @@
 import browser from 'webextension-polyfill';
 import type { FoldRange } from './folding';
 
+export type ReaderViewMode = 'rendered' | 'source' | 'changes';
+
 export interface ReadingState {
   readonly version: 1;
   readonly fingerprint: string;
   readonly scrollY: number;
   readonly closed: readonly string[];
   readonly code: Readonly<Record<string, readonly FoldRange[]>>;
+  readonly viewMode?: ReaderViewMode;
 }
 const MAX_DOCUMENTS = 40;
 const MAX_ENTRIES = 2000;
@@ -27,7 +30,8 @@ export function validateReadingState(value: unknown): ReadingState | null {
       remaining -= code[id].length;
     }
   }
-  return { version: 1, fingerprint: v.fingerprint, scrollY: Math.max(0, v.scrollY), closed, code };
+  const viewMode: ReaderViewMode | undefined = v.viewMode === 'rendered' || v.viewMode === 'source' || v.viewMode === 'changes' ? v.viewMode : undefined;
+  return { version: 1, fingerprint: v.fingerprint, scrollY: Math.max(0, v.scrollY), closed, code, ...(viewMode ? { viewMode } : {}) };
 }
 
 /** Exclude fragments so heading navigation shares one document's state. */

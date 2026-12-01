@@ -12,7 +12,13 @@ const shell = await build({
   metafile: true,
 });
 const reader = await build({
-  entryPoints: { reader: 'src/reader.ts', alloy: 'src/alloy-viz/explorer.ts', 'alloy-timeline-search-worker': 'src/alloy-viz/timeline-search-worker.ts' }, outdir: 'dist', bundle: true,
+  entryPoints: {
+    reader: 'src/reader.ts',
+    alloy: 'src/alloy-viz/explorer.ts',
+    review: 'src/review/workspace.ts',
+    'diff-worker': 'src/diff/diff-worker.ts',
+    'alloy-timeline-search-worker': 'src/alloy-viz/timeline-search-worker.ts',
+  }, outdir: 'dist', bundle: true,
   format: 'esm', splitting: true, chunkNames: 'chunks/[name]-[hash]', target: 'firefox142',
   sourcemap: 'external', minify: !process.env.DEBUG_BUILD, legalComments: 'eof',
   define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },

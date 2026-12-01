@@ -22,6 +22,7 @@ import { neighboringAtoms, traceFocus } from './focus';
 import type { FocusSelection } from './focus';
 import { TimelineWorkspace } from './timeline-view';
 import { isTemporalTimeline } from './timeline-model';
+import { SemanticDiffView } from './semantic-diff-view';
 
 type InspectorSelection = { readonly kind: 'none' } | { readonly kind: 'atom'; readonly atom: string } | { readonly kind: 'timeline' };
 
@@ -74,7 +75,21 @@ class Explorer {
   private inspection: InspectorSelection = { kind: 'none' };
   private profile: ViewProfile = DEFAULT_PROFILE;
   private playback: Playback = { index: 0, previous: null, history: [] };
-  private view: 'graph' | 'table' | 'timeline' | 'compare' | 'source' = 'graph';
+  private view: 'graph' | 'table' | 'timeline' | 'compare' | 'source' | 'semantic' = 'graph';
+  private readonly semanticDiff = new SemanticDiffView({
+    onWitnessXml: (xml, label) => {
+      try {
+        const trace = parseAlloyXml(xml);
+        this.caption.value = label;
+        this.applyTrace(xml, { outcome: 'example' }, trace, undefined, false);
+        this.view = 'graph';
+        this.renderState();
+      } catch (err) {
+        this.status.textContent = `Could not parse witness XML: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    },
+    onStatus: (msg) => { this.status.textContent = msg; },
+  });
   private readonly sequence = new TimelineWorkspace({
     profile: (timeline) => { this.profile = { ...this.profile, timeline }; this.renderState(); },
     select: (from, to) => { this.pause(); this.inspection = { kind: 'timeline' }; this.playback = { index: to, previous: from < 0 ? null : from, history: [] }; this.renderState(); },
@@ -117,7 +132,7 @@ class Explorer {
     const watchPanel = element('section'); watchPanel.append(element('h2', '', 'Expression watches'), this.watchInput, button('Add watch', () => this.addWatch()), button('Evaluate at selected state', () => { void this.evaluate(); }), this.watches, element('p', 'muted', 'Watches require a live satisfying solution. Values refer to stored trace positions, not playback loop iterations.'));
     this.sidebar.append(imports, composition, this.engine.root, this.filters, this.colorPanel, watchPanel);
     const views = element('nav', 'view-tabs'); views.setAttribute('aria-label', 'Alloy visualization views');
-    for (const name of ['graph', 'table', 'timeline', 'compare', 'source'] as const) views.append(button(name === 'compare' ? 'Adjacent states' : name[0].toUpperCase() + name.slice(1), () => { if (name === 'compare' && this.view !== name) this.fitPending = true; this.view = name; this.renderState(); }));
+    for (const name of ['graph', 'table', 'timeline', 'compare', 'source', 'semantic'] as const) views.append(button(name === 'compare' ? 'Adjacent states' : name === 'semantic' ? 'Semantic diff' : name[0].toUpperCase() + name.slice(1), () => { if (name === 'compare' && this.view !== name) this.fitPending = true; this.view = name; this.renderState(); }));
     views.append(button('Fit graph', () => { this.fitPending = true; this.renderState(); }));
     views.append(button('Toggle sidebar', () => { this.root.classList.toggle('sidebar-collapsed'); }));
     const diff = element('input'); diff.type = 'checkbox'; diff.checked = true; diff.addEventListener('change', () => { this.diffs = diff.checked; this.renderState(); });
@@ -128,13 +143,23 @@ class Explorer {
     this.main.append(this.status, views, this.layoutControls(), this.focusControls(), controls, this.timeline, display);
     this.root.append(header, this.sidebar, this.main);
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.pause(); });
-    window.addEventListener('pagehide', () => { this.pause(); this.layoutJob?.abort(); this.sequence.dispose(); this.engine.close(); });
+    window.addEventListener('pagehide', () => { this.pause(); this.layoutJob?.abort(); this.sequence.dispose(); this.engine.close(); this.semanticDiff.close(); });
     this.renderState(); void this.restore();
   }
 
   private async restore(): Promise<void> {
     const token = location.hash.slice(1);
-    if (token) {
+    if (token.startsWith('semantic:')) {
+      const key = `alloy-semantic-launch:${token.slice('semantic:'.length)}`;
+      const stored = await browser.storage.local.get(key);
+      const raw = stored[key] as { title?: string; path?: string; repoRoot?: string; baseSource?: string; targetSource?: string } | undefined;
+      if (raw && typeof raw.path === 'string' && typeof raw.baseSource === 'string' && typeof raw.targetSource === 'string') {
+        this.caption.value = raw.title ?? raw.path;
+        this.semanticDiff.setSources({ path: raw.path, repoRoot: raw.repoRoot, baseSource: raw.baseSource, targetSource: raw.targetSource });
+        this.view = 'semantic';
+        this.renderState();
+      }
+    } else if (token) {
       const key = `alloy-launch:${token}`;
       const stored = await browser.storage.local.get(key);
       const launch = validateLaunch(stored[key]);
@@ -192,6 +217,7 @@ class Explorer {
       if (text.trimStart().startsWith('{')) {
         const saved = readExploration(text); const trace = validatedTrace(saved.xml, saved.result);
         this.sequence.setBaseline(saved.timelineBaseline);
+        if (saved.semanticDiff) this.semanticDiff.restoreBundle(saved.semanticDiff);
         this.engine.invalidate(); this.pause(); if (saved.launch) this.setLaunch({ ...saved.launch, selected: saved.selected });
         this.profile = saved.profile; this.files = [...(saved.files ?? [])]; this.updateRootChoices(); this.caption.value = saved.label; this.evidence = saved.launch ? { launch: saved.launch, selected: saved.selected, payload: {} } : null;
         this.applyTrace(saved.xml, saved.result, trace, saved.graphLayout, true);
@@ -368,6 +394,11 @@ class Explorer {
     this.root.classList.toggle('timeline-active', this.view === 'timeline');
     this.stateSelect.disabled = !this.trace;
     for (const control of this.main.querySelectorAll<HTMLButtonElement>('.playback-controls button')) control.disabled = !this.trace;
+    if (this.view === 'semantic') {
+      this.semanticDiff.render();
+      this.content.replaceChildren(this.semanticDiff.root);
+      return;
+    }
     if (!this.trace) { this.content.replaceChildren(); this.inspection = { kind: 'none' }; this.inspector.replaceChildren(); this.stateSelect.replaceChildren(); this.colorPanel.replaceChildren(); this.focusStatus.textContent = ''; this.focusOverrides.replaceChildren(); this.legendProfile = null; this.content.append(element('p', 'empty', 'No satisfying trace loaded. Import Alloy XML without installing an engine, or load and run a local model.')); return; }
     const trace = this.trace; const current = trace.states[this.playback.index];
     this.renderColorLegends();
@@ -510,7 +541,8 @@ class Explorer {
       const path = source.filename.replace(/\\/g, '/');
       if (prefix && path.startsWith(prefix) && isAlloyModelFile(path)) files.set(path.slice(prefix.length), source.content);
     }
-    return { format: 'openspec-alloy-viz', version: 1, label: this.caption.value || this.launch?.title || 'Alloy example', xml: this.xml, launch: this.evidence?.launch ?? null, selected: this.evidence?.selected ?? [], profile: this.profile, result: this.result, files: Array.from(files, ([path, content]) => ({ path, content })), graphLayout: this.layoutJob ? undefined : saveGraphLayout(this.layout), timelineBaseline: this.sequence.baselineBundle() };
+    const semanticDiff = this.semanticDiff.toBundleData();
+    return { format: 'openspec-alloy-viz', version: 1, label: this.caption.value || this.launch?.title || 'Alloy example', xml: this.xml, launch: this.evidence?.launch ?? null, selected: this.evidence?.selected ?? [], profile: this.profile, result: this.result, files: Array.from(files, ([path, content]) => ({ path, content })), graphLayout: this.layoutJob ? undefined : saveGraphLayout(this.layout), timelineBaseline: this.sequence.baselineBundle(), ...(semanticDiff ? { semanticDiff } : {}) };
   }
   private async save(): Promise<void> {
     try { const key = `alloy-snapshot:${crypto.randomUUID()}`; await browser.storage.local.set({ [key]: this.bundle() }); const all = await browser.storage.local.get(null); const keys = Object.keys(all).filter((key) => key.startsWith('alloy-snapshot:')); if (keys.length > 10) await browser.storage.local.remove(keys.slice(0, keys.length - 10)); await this.listSaved(); this.status.textContent = 'Snapshot saved locally with source, profile, and analysis provenance.'; }
@@ -529,7 +561,7 @@ class Explorer {
     for (const key of Object.keys(all).filter((key) => key.startsWith('alloy-snapshot:'))) { const value = all[key] as Exploration; const option = element('option', '', typeof value.label === 'string' ? value.label : 'Saved exploration'); option.value = key; this.saved.append(option); }
   }
   private async openSaved(key: string): Promise<void> {
-    try { const all = await browser.storage.local.get(key); const saved = readExploration(JSON.stringify(all[key])); const trace = validatedTrace(saved.xml, saved.result); this.sequence.setBaseline(saved.timelineBaseline); this.engine.invalidate(); if (saved.launch) this.setLaunch({ ...saved.launch, selected: saved.selected }); this.evidence = saved.launch ? { launch: saved.launch, selected: saved.selected, payload: {} } : null; this.files = [...(saved.files ?? [])]; this.updateRootChoices(); this.profile = saved.profile; this.caption.value = saved.label; this.applyTrace(saved.xml, saved.result, trace, saved.graphLayout, true); }
+    try { const all = await browser.storage.local.get(key); const saved = readExploration(JSON.stringify(all[key])); const trace = validatedTrace(saved.xml, saved.result); this.sequence.setBaseline(saved.timelineBaseline); if (saved.semanticDiff) this.semanticDiff.restoreBundle(saved.semanticDiff); this.engine.invalidate(); if (saved.launch) this.setLaunch({ ...saved.launch, selected: saved.selected }); this.evidence = saved.launch ? { launch: saved.launch, selected: saved.selected, payload: {} } : null; this.files = [...(saved.files ?? [])]; this.updateRootChoices(); this.profile = saved.profile; this.caption.value = saved.label; this.applyTrace(saved.xml, saved.result, trace, saved.graphLayout, true); }
     catch (error) { this.status.textContent = String(error); }
   }
   private updateRootChoices(): void {

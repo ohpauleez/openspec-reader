@@ -3,6 +3,12 @@ import { attachLocalPermission } from './permissions';
 
 /** Origin access is explicit and optional; local file access is the default foundation. */
 async function setup(): Promise<void> {
+  document.querySelector('#review-changes')!.addEventListener('click', () => {
+    void browser.tabs.query({ active: true, currentWindow: true }).then(([active]) => {
+      const path = active?.url?.startsWith('file:') ? active.url : undefined;
+      return browser.runtime.sendMessage({ type: 'review-open', launch: path ? { path } : {} });
+    });
+  });
   document.querySelector('#explore-alloy')!.addEventListener('click', () => { void browser.tabs.create({ url: browser.runtime.getURL('alloy.html') }); });
   attachLocalPermission();
   document.querySelector('#settings')!.addEventListener('click', () => { void browser.runtime.openOptionsPage(); });

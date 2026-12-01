@@ -27,6 +27,8 @@ export interface JavaDocument {
   readonly language: 'java' | 'jml';
   readonly artifact: 'Java source' | 'JML specification';
   readonly definitions: readonly JavaDefinition[];
+  readonly declarations: readonly JavaDefinition[];
+  readonly tree: Tree;
   readonly blocks: readonly JavaBlock[];
   readonly blockOwners: ReadonlyMap<number, JavaDefinition>;
   readonly enums: readonly JavaEnum[];
@@ -198,5 +200,5 @@ export function parseJavaDocument(source: string, url: string): JavaDocument {
   let filename = 'Java source';
   try { filename = decodeURIComponent(new URL(url).pathname).split('/').pop() || filename; } catch { /* detached fixture */ }
   const language = /\.jml$/i.test(filename) ? 'jml' : 'java';
-  return { kind: 'java', source, codeSource, title: filename, language, artifact: language === 'jml' ? 'JML specification' : 'Java source', definitions: indexed, blocks, blockOwners, enums: simpleEnums(codeSource, tree, declarations, blocks, blockOwners) };
+  return { kind: 'java', source, codeSource, title: filename, language, artifact: language === 'jml' ? 'JML specification' : 'Java source', definitions: indexed, declarations, tree, blocks, blockOwners, enums: simpleEnums(codeSource, tree, declarations, blocks, blockOwners) };
 }

@@ -1,7 +1,7 @@
 import type { DocumentModel, Section } from './document';
 import { fingerprint } from './document';
 import type { Settings } from './settings';
-import type { ReadingState } from './state';
+import type { ReaderViewMode, ReadingState } from './state';
 import { element, button, markdownFragment, reveal } from './dom';
 import { createCodeView } from './code';
 import type { CodeHandle } from './code';
@@ -12,8 +12,10 @@ import { renderSource } from './source-render';
 import type { SourceDocument } from './source-render';
 import { codeViewport } from './code-viewport';
 import { openExplorer, markdownLaunch } from './alloy-viz/launch';
+import { createReaderChangesPane } from './review/changes-pane';
+import type { ReaderChangesPane } from './review/changes-pane';
 
-type ReaderModel = DocumentModel | SourceDocument;
+export type ReaderModel = DocumentModel | SourceDocument;
 
 export interface Reader {
   readonly root: HTMLElement;
@@ -53,17 +55,56 @@ export function renderReader(model: ReaderModel, settings: Settings, saved: Read
     section.details.addEventListener('toggle', changed);
   }
   for (const code of codes) code.element.open = !saved?.closed.includes(code.stateKey);
-  const toolbar = createToolbar(model, settings, article, raw, sidebar, foldables, root, codes, diagrams);
-  const main = element('main', 'osr-main');
-  main.append(toolbar, article, raw);
-  root.append(sidebar, main);
-  const showRendered = (): void => {
-    article.hidden = false;
-    raw.hidden = true;
-    const toggle = toolbar.querySelector('[data-view-toggle]')!;
-    toggle.textContent = 'Source';
-    toggle.setAttribute('aria-pressed', 'false');
+  let viewMode: ReaderViewMode = 'rendered';
+  let changedOnlyOutline = false;
+  const applyOutlineFilter = (): void => {
+    const keys = changesPane.changedKeys();
+    for (const link of sidebar.querySelectorAll<HTMLAnchorElement>('.osr-outline a')) {
+      if (!changedOnlyOutline || keys.size === 0) {
+        link.hidden = false;
+      } else {
+        const hrefId = link.getAttribute('href')?.slice(1) ?? '';
+        const text = link.textContent ?? '';
+        const matched = keys.has(hrefId) || Array.from(keys).some((k) => text.includes(k));
+        link.hidden = !matched;
+      }
+    }
   };
+  const changesPane = createReaderChangesPane((diff) => {
+    const filterBtn = sidebar.querySelector<HTMLButtonElement>('[data-outline-changed-filter]');
+    if (filterBtn) filterBtn.hidden = !diff || diff.changes.length === 0;
+    applyOutlineFilter();
+  });
+  const filterBtn = button('Changed only: off', () => {
+    changedOnlyOutline = !changedOnlyOutline;
+    filterBtn.textContent = `Changed only: ${changedOnlyOutline ? 'on' : 'off'}`;
+    filterBtn.setAttribute('aria-pressed', String(changedOnlyOutline));
+    applyOutlineFilter();
+  });
+  filterBtn.dataset.outlineChangedFilter = '';
+  filterBtn.hidden = true;
+  sidebar.querySelector('.osr-nav-label')?.after(filterBtn);
+
+  const showView = (mode: ReaderViewMode): void => {
+    viewMode = mode;
+    article.hidden = mode !== 'rendered';
+    raw.hidden = mode !== 'source';
+    changesPane.element.hidden = mode !== 'changes';
+    const isDark = root.dataset.theme === 'dark';
+    for (const btn of toolbar.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
+      const m = btn.dataset.viewMode as ReaderViewMode;
+      btn.setAttribute('aria-pressed', String(m === mode));
+      btn.classList.toggle('osr-view-active', m === mode);
+    }
+    if (mode === 'changes') void changesPane.load(isDark);
+    changed();
+  };
+  const showRendered = (): void => showView('rendered');
+
+  const toolbar = createToolbar(model, settings, sidebar, foldables, root, codes, diagrams, changesPane, showView);
+  const main = element('main', 'osr-main');
+  main.append(toolbar, article, raw, changesPane.element);
+  root.append(sidebar, main);
   const search = attachSearch(sidebar, blocks, showRendered);
   const navigate = (): void => navigateHash(targets, showRendered);
   root.addEventListener('click', (event) => handleAnchor(event, targets, showRendered));
@@ -77,7 +118,10 @@ export function renderReader(model: ReaderModel, settings: Settings, saved: Read
   for (const code of codes) observer.observe(code.element);
   requestAnimationFrame(() => {
     if (location.hash) navigate();
-    else if (sameSource && saved) window.scrollTo(0, saved.scrollY);
+    else if (sameSource && saved) {
+      if (saved.viewMode && saved.viewMode !== 'rendered') showView(saved.viewMode);
+      window.scrollTo(0, saved.scrollY);
+    }
     for (const diagram of diagrams) void diagram.render(dark);
   });
   return {
@@ -85,8 +129,9 @@ export function renderReader(model: ReaderModel, settings: Settings, saved: Read
     snapshot: () => ({ version: 1, fingerprint: fingerprint(model.source), scrollY: window.scrollY,
       closed: [...Array.from(sections).filter(([, value]) => !value.details.open).map(([id]) => id), ...codes.filter((code) => !code.element.open).map((code) => code.stateKey)].slice(0, 2000),
       code: Object.fromEntries(codes.map((code) => [code.stateKey, code.ranges()])),
+      viewMode,
     }),
-    destroy: () => { observer.disconnect(); rawViewport.destroy(); search(); window.removeEventListener('hashchange', navigate); for (const code of codes) code.destroy(); for (const diagram of diagrams) diagram.destroy(); },
+    destroy: () => { observer.disconnect(); rawViewport.destroy(); changesPane.destroy(); search(); window.removeEventListener('hashchange', navigate); for (const code of codes) code.destroy(); for (const diagram of diagrams) diagram.destroy(); },
   };
 }
 
@@ -211,22 +256,25 @@ function createSidebar(model: ReaderModel, targets: Map<string, () => void>): HT
 }
 
 /** Toolbar actions only change presentation; they never modify source documents. */
-function createToolbar(model: ReaderModel, settings: Settings, article: HTMLElement, raw: HTMLElement, sidebar: HTMLElement, foldables: HTMLDetailsElement[], root: HTMLElement, codes: CodeHandle[], diagrams: DiagramHandle[]): HTMLElement {
+function createToolbar(model: ReaderModel, settings: Settings, sidebar: HTMLElement, foldables: HTMLDetailsElement[], root: HTMLElement, codes: CodeHandle[], diagrams: DiagramHandle[], changesPane: ReaderChangesPane, showView: (mode: ReaderViewMode) => void): HTMLElement {
   const toolbar = element('header', 'osr-toolbar');
-  const toggle = button('Source', () => {
-    const showRaw = raw.hidden;
-    raw.hidden = !showRaw;
-    article.hidden = showRaw;
-    toggle.setAttribute('aria-pressed', String(showRaw));
-    toggle.textContent = showRaw ? 'Rendered' : 'Source';
-  });
-  toggle.dataset.viewToggle = '';
-  toggle.setAttribute('aria-pressed', 'false');
+  const renderedBtn = button('Rendered', () => showView('rendered'));
+  renderedBtn.dataset.viewMode = 'rendered';
+  renderedBtn.setAttribute('aria-pressed', 'true');
+  renderedBtn.classList.add('osr-view-active');
+  const sourceBtn = button('Source', () => showView('source'));
+  sourceBtn.dataset.viewMode = 'source';
+  sourceBtn.dataset.viewToggle = '';
+  sourceBtn.setAttribute('aria-pressed', 'false');
+  const changesBtn = button('Changes', () => showView('changes'));
+  changesBtn.dataset.viewMode = 'changes';
+  changesBtn.setAttribute('aria-pressed', 'false');
   const theme = button('◐ Theme', () => {
     const dark = root.dataset.theme !== 'dark';
     root.dataset.theme = dark ? 'dark' : 'light';
     for (const code of codes) code.setDark(dark);
     for (const diagram of diagrams) void diagram.render(dark);
+    changesPane.setDark(dark);
   });
   const checks = sidebar.querySelector<HTMLElement>('[data-diagnostics]');
   if (checks) checks.hidden = !settings.diagnostics || model.kind !== 'markdown' || !model.isOpenSpec;
@@ -237,7 +285,7 @@ function createToolbar(model: ReaderModel, settings: Settings, article: HTMLElem
   toolbar.append(button('☰ Outline', () => { const hidden = sidebar.classList.toggle('osr-sidebar-hidden'); toolbar.querySelector('[data-outline-toggle]')?.setAttribute('aria-expanded', String(!hidden)); }),
     element('span', 'osr-toolbar-artifact', model.kind !== 'markdown' || model.isOpenSpec ? model.artifact : 'Markdown'),
     button(model.kind !== 'markdown' ? 'Collapse definitions' : 'Collapse sections', () => fold(true)),
-    button(model.kind !== 'markdown' ? 'Expand definitions' : 'Expand sections', () => fold(false)), toggle, theme);
+    button(model.kind !== 'markdown' ? 'Expand definitions' : 'Expand sections', () => fold(false)), renderedBtn, sourceBtn, changesBtn, theme);
   toolbar.querySelector('button')!.dataset.outlineToggle = '';
   toolbar.querySelector('button')!.setAttribute('aria-expanded', 'true');
   return toolbar;

@@ -10,7 +10,15 @@ From `openspec-reader/`:
 
 ```sh
 npm ci
-npm run alloy:install -- --jar /absolute/path/to/alloy-6.jar
+npm run native:install -- [--jar /absolute/path/to/alloy-6.jar] [--openjml /absolute/path/to/openjml] [--z3 /absolute/path/to/z3]
+```
+
+Every tool argument (`--jar`, `--openjml`, `--z3`) is optional; `npm run alloy:install` remains as an alias. Without any external tools, the native host still provides read-only git change capture (`git.locate`, `git.changes`, `git.read`, `git.grep`, `git.watch`) for the Semantic Change Review workspace and Reader Changes mode.
+
+Generate an offline CI review bundle (no native host needed to open in Firefox):
+
+```sh
+npm run review:bundle -- --repo . --out openspec-review.json [--paths 'openspec/**'] [--alloy-jar /path/to/alloy.jar] [--z3 /path/to/z3]
 ```
 
 Optionally set a default module root:
